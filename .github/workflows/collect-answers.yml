@@ -1,0 +1,50 @@
+# Copies encrypted answers from the ntfy.sh topic (12h cache) to the 'answers' branch.
+name: collect-answers
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: collect-answers
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TOPIC: kodala-voices-ced189c3ba2566fc0df4a0d9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: answers
+      - name: Poll ntfy and append new messages
+        run: |
+          curl -sfS --max-time 60 "https://ntfy.sh/$TOPIC/json?poll=1&since=all" -o /tmp/new.jsonl
+          python3 - <<'PY'
+          import json, os
+          seen = set()
+          if os.path.exists('encrypted.jsonl'):
+              for line in open('encrypted.jsonl', encoding='utf-8'):
+                  if line.strip():
+                      seen.add(json.loads(line)['id'])
+          added = 0
+          with open('encrypted.jsonl', 'a', encoding='utf-8') as out:
+              for line in open('/tmp/new.jsonl', encoding='utf-8'):
+                  if not line.strip():
+                      continue
+                  m = json.loads(line)
+                  if m.get('event') != 'message' or m['id'] in seen:
+                      continue
+                  out.write(json.dumps({'id': m['id'], 'time': m['time'], 'message': m.get('message', '')}) + '\n')
+                  seen.add(m['id'])
+                  added += 1
+          print(f'new messages: {added}, total: {len(seen)}')
+          PY
+      - name: Commit if changed
+        run: |
+          git add encrypted.jsonl
+          if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+          git -c user.name=collector -c user.email=collector@users.noreply.github.com commit -m "answers: $(date -u +%FT%TZ)"
+          git push origin HEAD:answers
